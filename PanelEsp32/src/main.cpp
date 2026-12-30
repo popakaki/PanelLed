@@ -1,33 +1,31 @@
-/* Q4-ECO 80x40 (1/10 scan, 4-scan) на ESP32 DevKit / ESP-32D.
+/* Проверка ДВУХ панелей Q4-ECO 80x40 по цепочке = 160x40 (1/10 scan, 4-scan).
  *
- * Проверенная конфигурация панели (подобрана Pixel_Mapping_Test по документации
- * библиотеки ESP32-HUB75-MatrixPanel-I2S-DMA):
- *   - 80x40 пикселей, 1/10 scan (4 физические строки на адрес: k, k+10, k+20, k+30)
- *   - адресные линии A-D (10 адресов), E не используется
- *   - 160-битная цепочка на RGB-полосу, переплетение двух подстрок с шагом 4 столбца
- *   - маппинг: FourScanMapping<4, FOUR_SCAN_SWAP_BLOCKS, 40>
- *   - line_decoder = TYPE138 (по умолчанию), clkphase = false
+ * Проверенная раскладка одной панели:
+ *   FourScanMapping<4, FOUR_SCAN_SWAP_BLOCKS, 40>, clkphase = false, line_decoder TYPE138.
+ * Две панели по горизонтали: VirtualDisplay::makeDMAConfig(80, 40, 1, 2, _pins)
+ * (DMA 320x20, chain=2), виртуальный экран 160x40.
  *
- * Пины ESP-32D (DOIT DevKit V1, 30 pin, USB слева):
+ * Пины ESP-32D (DOIT DevKit V1, 30 pin):
  *   R1=25 G1=26 B1=27  R2=14 G2=12 B2=13
- *   A=23 B=19 C=5 D=17 E=32 (E не используется, держится низким)
+ *   A=23 B=19 C=5 D=17 E=32
  *   LAT=4 OE=15 CLK=16
  *
- * Питание панели: отдельные +5 В (VCC/GND), общий GND с ESP32.
- *
  * Serial 115200:
- *   0 — текст PANEL / TEST
+ *   0 — текст PANEL/TEST + рамка по краю всего 160x40
  *   1 — всё белое
- *   2 — красный / зелёный / синий по очереди (2 с)
- *   3 — 4 полосы: R x0, G x20, B x40, W x60
- *   4 — квадранты: R|G / B|W
- *   a — автосмена режимов вкл/выкл, h — справка
+ *   2 — R/G/B по очереди (2 с)
+ *   3 — рамка + диагонали + линия стыка x=80
+ *   4 — 4 квадранта на 160x40 (R|G / B|W)
+ *   a — автосмена, h — справка
  */
 #include <Arduino.h>
 #include <ESP32-HUB75-VirtualMatrixPanel_T.hpp>
 
 #define PANEL_RES_X 80
 #define PANEL_RES_Y 40
+#define CHAIN_COLS  2
+#define W (PANEL_RES_X * CHAIN_COLS)
+#define H PANEL_RES_Y
 
 using PanelScan = FourScanMapping<4, FOUR_SCAN_SWAP_BLOCKS, 40>;
 using VirtualDisplay = VirtualMatrixPanel_T<CHAIN_NONE, PanelScan>;
@@ -36,15 +34,22 @@ static MatrixPanel_I2S_DMA *dma_display = nullptr;
 static VirtualDisplay *panel = nullptr;
 
 static uint8_t g_mode = 0;
-static bool g_auto = false;
+static bool g_auto = true;
 static uint32_t g_modeT = 0, g_subT = 0;
 static uint8_t g_sub = 0;
 
+static uint8_t g_brightness = 40;
+
 static void help_serial()
 {
-    Serial.println(F("--- Q4-ECO 80x40 diag ---"));
-    Serial.println(F("0 текст, 1 белое, 2 R/G/B, 3 полосы, 4 квадранты"));
-    Serial.println(F("a автосмена вкл/выкл, h справка"));
+    Serial.println(F("--- Q4-ECO 2x(80x40)=160x40 test ---"));
+    Serial.println(F("0 текст+рамка, 1 белое, 2 R/G/B, 3 диагонали+стык, 4 квадранты"));
+    Serial.println(F("b <0..255> яркость, + / - шаг +/-8, a автосмена, h справка"));
+}
+
+static void draw_border(uint16_t col)
+{
+    panel->drawRect(0, 0, W, H, col);
 }
 
 static void set_mode(uint8_t m)
@@ -53,14 +58,15 @@ static void set_mode(uint8_t m)
     panel->fillScreen(0);
     switch (m) {
         case 0: {
-            Serial.println(F("mode 0: TEXT PANEL/TEST"));
+            Serial.println(F("mode 0: TEXT PANEL/TEST + border (160x40)"));
             panel->setTextSize(2);
             panel->setTextColor(panel->color565(255, 255, 255));
-            panel->setCursor(10, 6);
+            panel->setCursor((W - 60) / 2, 6);   /* PANEL width 60 */
             panel->print(F("PANEL"));
             panel->setTextColor(panel->color565(0, 200, 255));
-            panel->setCursor(16, 24);
+            panel->setCursor((W - 48) / 2, 24);  /* TEST width 48 */
             panel->print(F("TEST"));
+            draw_border(panel->color565(0, 90, 140));
             break;
         }
         case 1:
@@ -72,15 +78,15 @@ static void set_mode(uint8_t m)
             panel->fillScreen(panel->color565(255, 0, 0));
             break;
         case 3:
-            Serial.println(F("mode 3: VERTICAL BARS R x0,G x20,B x40,W x60"));
-            panel->fillRect(0,  0, 4, PANEL_RES_Y, panel->color565(255, 0, 0));
-            panel->fillRect(20, 0, 4, PANEL_RES_Y, panel->color565(0, 255, 0));
-            panel->fillRect(40, 0, 4, PANEL_RES_Y, panel->color565(0, 0, 255));
-            panel->fillRect(60, 0, 4, PANEL_RES_Y, panel->color565(255, 255, 255));
+            Serial.println(F("mode 3: BORDER + DIAGONALS + SEAM x=80"));
+            draw_border(panel->color565(255, 255, 255));
+            panel->drawLine(0, 0, W - 1, H - 1, panel->color565(255, 160, 0));
+            panel->drawLine(0, H - 1, W - 1, 0, panel->color565(0, 200, 255));
+            panel->fillRect(79, 0, 2, H, panel->color565(255, 0, 0)); /* стык панелей */
             break;
         case 4: {
-            Serial.println(F("mode 4: QUADRANTS R|G / B|W"));
-            int hw = PANEL_RES_X / 2, hh = PANEL_RES_Y / 2;
+            Serial.println(F("mode 4: QUADRANTS 160x40 R|G / B|W"));
+            int hw = W / 2, hh = H / 2;
             panel->fillRect(0,  0,  hw, hh, panel->color565(255, 0, 0));
             panel->fillRect(hw, 0,  hw, hh, panel->color565(0, 255, 0));
             panel->fillRect(0,  hh, hw, hh, panel->color565(0, 0, 255));
@@ -96,18 +102,21 @@ void setup()
     Serial.begin(115200);
     delay(200);
     Serial.println();
-    Serial.println(F("=== Q4-ECO 80x40 4-scan (base=4, SWAP) ==="));
+    Serial.println(F("=== Q4-ECO 2x 80x40 = 160x40 test (base=4, SWAP, chain=2) ==="));
 
     HUB75_I2S_CFG::i2s_pins _pins = {25, 26, 27, 14, 12, 13, 23, 19, 5, 17, 32, 4, 15, 16};
-    auto mxconfig = VirtualDisplay::makeDMAConfig(PANEL_RES_X, PANEL_RES_Y, 1, 1, _pins);
+    auto mxconfig = VirtualDisplay::makeDMAConfig(PANEL_RES_X, PANEL_RES_Y, 1, CHAIN_COLS, _pins);
     mxconfig.clkphase = false;
+
+    Serial.printf("DMA config: width=%u height=%u chain=%u\n",
+                  (unsigned)mxconfig.mx_width, (unsigned)mxconfig.mx_height, (unsigned)mxconfig.chain_length);
 
     dma_display = new MatrixPanel_I2S_DMA(mxconfig);
     if (!dma_display->begin()) {
         Serial.println(F("ERROR: display->begin() failed"));
         while (true) delay(1000);
     }
-    dma_display->setBrightness8(96);
+    dma_display->setBrightness8(g_brightness);
     dma_display->clearScreen();
     panel = new VirtualDisplay(*dma_display, mxconfig);
 
@@ -117,12 +126,34 @@ void setup()
 
 void loop()
 {
+    static char cmd[48];
+    static uint8_t len = 0;
     while (Serial.available()) {
         int c = Serial.read();
-        if (c >= '0' && c <= '4') { g_auto = false; set_mode((uint8_t)(c - '0')); }
-        else if (c == 'a' || c == 'A') {
-            g_auto = !g_auto; Serial.printf("auto=%d\n", g_auto ? 1 : 0); g_modeT = millis();
-        } else if (c == 'h' || c == 'H') help_serial();
+        if (c == '\r') continue;
+        if (c == '\n') {
+            cmd[len] = 0; len = 0;
+            if (!cmd[0]) continue;
+            if (cmd[0] == 'b' || cmd[0] == 'B') {
+                int v = atoi(cmd + 1);
+                if (v < 0) v = 0; if (v > 255) v = 255;
+                g_brightness = (uint8_t)v;
+                dma_display->setBrightness8(g_brightness);
+                Serial.printf("brightness=%u\n", (unsigned)g_brightness);
+            } else if (cmd[0] == '+' || cmd[0] == '-') {
+                int v = (int)g_brightness + (cmd[0] == '+' ? 8 : -8);
+                if (v < 0) v = 0; if (v > 255) v = 255;
+                g_brightness = (uint8_t)v;
+                dma_display->setBrightness8(g_brightness);
+                Serial.printf("brightness=%u\n", (unsigned)g_brightness);
+            } else if (cmd[0] >= '0' && cmd[0] <= '4') {
+                g_auto = false; set_mode((uint8_t)(cmd[0] - '0'));
+            } else if (cmd[0] == 'a' || cmd[0] == 'A') {
+                g_auto = !g_auto; Serial.printf("auto=%d\n", g_auto ? 1 : 0); g_modeT = millis();
+            } else if (cmd[0] == 'h' || cmd[0] == 'H') help_serial();
+            continue;
+        }
+        if (len < sizeof(cmd) - 1) cmd[len++] = (char)c;
     }
 
     if (g_mode == 2) {

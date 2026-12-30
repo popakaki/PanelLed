@@ -13,4 +13,4 @@
 #define TIMEZONE_OFFSET_HOURS 7
 
 // Яркость панели 0..255
-#define PANEL_BRIGHTNESS 96
+#define PANEL_BRIGHTNESS 48
