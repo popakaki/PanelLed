@@ -736,9 +736,12 @@ td,th{padding:5px;border-bottom:1px solid #2a3242;text-align:left}th{color:#9aa7
 <div class='row'><div><label>Широта</label><input id='lat' type='number' step='0.0001'></div>
 <div><label>Долгота</label><input id='lon' type='number' step='0.0001'></div></div>
 <div class='row'><div><label>Часовой пояс (UTC±ч)</label><input id='tz' type='number' step='1' min='-12' max='14'></div>
-<div><label>Яркость (0-255)</label><input id='bright' type='number' min='0' max='255'></div></div></div>
+<div><label>Яркость: <b id='bval'>96</b></label>
+<input id='brightR' type='range' min='0' max='255' oninput="setBright(this.value)" style='width:100%'>
+<input id='bright' type='number' min='0' max='255' oninput="setBright(this.value)" style='margin-top:6px'>
+<div class='status'>меняется сразу</div></div></div></div>
 <div class='card'><h2>Дизайн экрана</h2>
-<select id='design'><option value='0'>0 — Classic: часы + погода + плитка (дата/влажн./ветер/АКБ)</option>
+<select id='design' onchange="applyDesign(this.value)"><option value='0'>0 — Classic: часы + погода + плитка (дата/влажн./ветер/АКБ)</option>
 <option value='1'>1 — Minimal: часы + иконка/темп. + дата</option>
 <option value='2'>2 — Weather focus: время мелко, крупная погода</option>
 <option value='3'>3 — Cyber: голубые часы + полоса секунд</option></select></div>
@@ -768,6 +771,8 @@ async function status(){
    document.getElementById('lon').value=j.cfg.lon;
    document.getElementById('tz').value=j.cfg.tz;
    document.getElementById('bright').value=j.cfg.bright;
+   document.getElementById('brightR').value=j.cfg.bright;
+   document.getElementById('bval').textContent=j.cfg.bright;
    document.getElementById('design').value=j.cfg.design;
    document.getElementById('useble').checked=j.cfg.useble;
    document.getElementById('smac').value=j.cfg.smac;
@@ -787,6 +792,16 @@ async function blelist(){
 }
 function pick(mac){document.getElementById('smac').value=mac;document.getElementById('useble').checked=true;msg('MAC выбран: '+mac+' (нажми Сохранить)');}
 function msg(s){document.getElementById('msg').textContent=s;}
+let brightTimer=null;
+function setBright(v){
+ v=Math.max(0,Math.min(255,parseInt(v)||0));
+ document.getElementById('bright').value=v;
+ document.getElementById('brightR').value=v;
+ document.getElementById('bval').textContent=v;
+ clearTimeout(brightTimer);
+ brightTimer=setTimeout(()=>{fetch('/api/apply?bright='+v).catch(()=>{});},120);
+}
+function applyDesign(v){fetch('/api/apply?design='+v).catch(()=>{});}
 async function save(){
  const p=new URLSearchParams({
   ssid:document.getElementById('ssid').value,
@@ -875,6 +890,22 @@ static void handleBle()
 
 static bool gNeedWifiReconnect = false;
 static bool gNeedFullRedraw = true;
+
+static void handleApply()
+{
+    if (server.hasArg("bright")) {
+        gCfg.brightness = constrain(server.arg("bright").toInt(), 0, 255);
+        dma_display->setBrightness8((uint8_t)gCfg.brightness);
+    }
+    if (server.hasArg("design")) {
+        int nd = constrain(server.arg("design").toInt(), 0, 3);
+        if (nd != gCfg.design) {
+            gCfg.design = nd;
+            gNeedFullRedraw = true;
+        }
+    }
+    server.send(200, "application/json", F("{\"ok\":true}"));
+}
 
 static void handleSave()
 {
@@ -984,6 +1015,7 @@ void setup()
     server.on("/", HTTP_GET, handleRoot);
     server.on("/api/status", HTTP_GET, handleStatus);
     server.on("/api/ble", HTTP_GET, handleBle);
+    server.on("/api/apply", HTTP_GET, handleApply);
     server.on("/save", HTTP_POST, handleSave);
     server.onNotFound([]() {
         if (server.uri().startsWith("/api/")) {
