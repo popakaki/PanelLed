@@ -18,6 +18,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <DNSServer.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
@@ -48,6 +50,7 @@ using VirtualDisplay = VirtualMatrixPanel_T<CHAIN_NONE, PanelScan>;
 static MatrixPanel_I2S_DMA *dma_display = nullptr;
 static VirtualDisplay *panel = nullptr;
 static WebServer server(80);
+static DNSServer dnsServer;
 
 /* ---------------- Конфигурация в NVS ---------------- */
 struct ClockConfig {
@@ -64,9 +67,23 @@ struct ClockConfig {
 static ClockConfig gCfg;
 static Preferences gPrefs;
 
+static void setDefaults()
+{
+    strlcpy(gCfg.ssid, WIFI_SSID, sizeof(gCfg.ssid));
+    strlcpy(gCfg.pass, WIFI_PASS, sizeof(gCfg.pass));
+    gCfg.lat = WEATHER_LAT;
+    gCfg.lon = WEATHER_LON;
+    gCfg.tz = TIMEZONE_OFFSET_HOURS;
+    gCfg.brightness = PANEL_BRIGHTNESS;
+    gCfg.design = 0;
+    gCfg.useBle = true;
+    gCfg.sensorMac[0] = 0;
+}
+
 static bool loadConfig()
 {
-    gPrefs.begin("clk", true);
+    setDefaults();
+    gPrefs.begin("clk", false);
     if (!gPrefs.isKey("ssid")) { gPrefs.end(); return false; }
     String s;
     s = gPrefs.getString("ssid", WIFI_SSID); strlcpy(gCfg.ssid, s.c_str(), sizeof(gCfg.ssid));
@@ -128,12 +145,13 @@ static bool fetchWeather()
     if (WiFi.status() != WL_CONNECTED) return false;
     char url[256];
     snprintf(url, sizeof(url),
-             "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+             "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
              "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m",
              (double)gCfg.lat, (double)gCfg.lon);
 
-    WiFiClientSecure client;
-    client.setInsecure();
+    /* HTTP без TLS: при одновременной работе BLE+WiFi+WebServer на heap
+     * не хватает памяти под SSL-рукопожатие. Open-Meteo отдаёт JSON и по http. */
+    WiFiClient client;
     HTTPClient http;
     http.setTimeout(6000);
     if (!http.begin(client, url)) return false;
@@ -249,6 +267,10 @@ static void updateBleSensor(const String &mac, const String &name, int rssi,
     if (hasHum)  { s.hum = hum;   s.hasHum = true; }
     if (hasBatt) { s.batt = batt; s.hasBatt = true; }
     s.lastSeenMs = millis();
+    if (hasTemp || hasHum) {
+        Serial.printf("BLE %s %s: temp=%.1f hum=%d rssi=%d\n", s.mac, s.name,
+                      s.hasTemp ? s.temp : NAN, s.hum, s.rssi);
+    }
 }
 
 static void scanBle()
@@ -890,26 +912,8 @@ void setup()
 
     drawStatus("START...");
 
-    /* Wi-Fi AP + STA */
-    WiFi.persistent(false);
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.setSleep(false);
-    bool apOk = WiFi.softAP(AP_SSID, AP_PASS);
-    Serial.printf("AP %s: %s, IP %s\n", AP_SSID, apOk ? "OK" : "FAIL", WiFi.softAPIP().toString().c_str());
-    startSta();
-
-    /* веб-сервер */
-    server.on("/", HTTP_GET, handleRoot);
-    server.on("/api/status", HTTP_GET, handleStatus);
-    server.on("/api/ble", HTTP_GET, handleBle);
-    server.on("/save", HTTP_POST, handleSave);
-    server.onNotFound([]() {
-        if (server.uri().startsWith("/api/")) server.send(404, "application/json", F("{\"ok\":false}"));
-        else handleRoot();
-    });
-    server.begin();
-
-    /* BLE */
+    /* BLE-стек инициализируем ДО Wi-Fi (иначе coex_core_enable abort в core 2.0.17) */
+    Serial.println(F("BLE init..."));
     BLEDevice::init("PanelClock");
     gBleScan = BLEDevice::getScan();
     gBleScan->setActiveScan(true);
@@ -917,12 +921,49 @@ void setup()
     gBleScan->setWindow(80);
     Serial.println(F("BLE scan ready"));
 
+    /* Wi-Fi AP + STA */
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.setSleep(true); /* обязательно true при совместной работе с BLE */
+    bool apOk = WiFi.softAP(AP_SSID, AP_PASS);
+    Serial.printf("AP %s: %s, IP %s\n", AP_SSID, apOk ? "OK" : "FAIL", WiFi.softAPIP().toString().c_str());
+    startSta();
+
+    /* captive portal: любой домен в AP резолвим на 192.168.4.1 */
+    dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+    dnsServer.start(53, "*", WiFi.softAPIP());
+
+    /* mDNS: http://led.local (в домашней сети и по AP) */
+    if (MDNS.begin("led")) {
+        MDNS.addService("http", "tcp", 80);
+        Serial.println(F("mDNS: http://led.local"));
+    } else {
+        Serial.println(F("mDNS start failed"));
+    }
+
+    /* веб-сервер */
+    server.on("/", HTTP_GET, handleRoot);
+    server.on("/api/status", HTTP_GET, handleStatus);
+    server.on("/api/ble", HTTP_GET, handleBle);
+    server.on("/save", HTTP_POST, handleSave);
+    server.onNotFound([]() {
+        if (server.uri().startsWith("/api/")) {
+            server.send(404, "application/json", F("{\"ok\":false}"));
+        } else {
+            /* captive portal probe (/generate_204, /hotspot-detect.html, /connecttest.txt и т.п.) */
+            server.sendHeader("Location", "http://192.168.4.1/", true);
+            server.send(302, "text/plain", "");
+        }
+    });
+    server.begin();
+
     drawStatus("WIFI...");
 }
 
 void loop()
 {
     server.handleClient();
+    dnsServer.processNextRequest();
 
     /* Wi-Fi reconnect */
     if (gNeedWifiReconnect) {
