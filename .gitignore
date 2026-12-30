@@ -12,3 +12,6 @@ __pycache__/
 
 # Diagnostic videos
 *.mp4
+
+# Local secrets
+PanelClock/src/config.h
