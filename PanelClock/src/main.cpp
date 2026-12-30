@@ -1,21 +1,17 @@
-/* Q4-ECO 80x40: часы + погода (NTP + Open-Meteo) на ESP32 DevKit (ESP-32D).
+/* Q4-ECO 2x(80x40) = 160x40: часы + погода (NTP + Open-Meteo) на ESP32 DevKit (ESP-32D).
  *
- * Панель: 80x40, 1/10 scan, 4-scan:
- *   FourScanMapping<4, FOUR_SCAN_SWAP_BLOCKS, 40>, clkphase=false.
+ * Панель: 2 шт. 80x40 в цепочке (OUT первой -> IN второй), 160x40.
+ * Раскладка: FourScanMapping<4, FOUR_SCAN_SWAP_BLOCKS, 40>, clkphase=false,
+ *            line_decoder TYPE138, chain=2 (DMA 320x20).
  *
- * Интерфейс:
- *   Сверху:       ЧЧ:ММ крупными 7-сегментными цифрами (12x22 px),
- *                 двоеточие мигает с периодом 1 с (500 мс вкл / 500 мс выкл).
- *   Снизу слева:  пиктограмма погоды 14x14 + температура (напр. +3°C / -12°C):
- *                 плюс — оранжевый, минус — голубой.
- *   Снизу справа: плитка, меняющаяся каждые 5 с:
- *                 дата ДД.ММ -> влажность % -> ветер M/S.
+ * Интерфейс 160x40:
+ *   Слева сверху:  ЧЧ:ММ крупными 7-сегментными цифрами 14x28, двоеточие мигает.
+ *   Слева снизу:   день недели (ПН..ВС) + дата ДД.ММ.
+ *   Справа сверху: пиктограмма погоды 14x14 + температура крупно (размер 2),
+ *                  плюс — оранжевый, минус — голубой.
+ *   Справа снизу:  влажность (голубой) и ветер M/S (зелёный) одновременно.
  *
- * Данные:
- *   время: NTP (pool.ntp.org / time.google.com), смещение часового пояса в config.h
- *   погода: Open-Meteo (без ключа), обновление раз в 10 минут.
- *
- * Настройки Wi-Fi/координат/пояса — в src/config.h (см. config.example.h).
+ * Настройки Wi-Fi/координат/пояса/яркости — в src/config.h (см. config.example.h).
  */
 #include <Arduino.h>
 #include <WiFi.h>
@@ -29,6 +25,9 @@
 
 #define PANEL_RES_X 80
 #define PANEL_RES_Y 40
+#define CHAIN_COLS  2
+#define W (PANEL_RES_X * CHAIN_COLS)
+#define H PANEL_RES_Y
 
 using PanelScan      = FourScanMapping<4, FOUR_SCAN_SWAP_BLOCKS, 40>;
 using VirtualDisplay = VirtualMatrixPanel_T<CHAIN_NONE, PanelScan>;
@@ -40,11 +39,11 @@ static VirtualDisplay *panel = nullptr;
 enum IconKind : uint8_t { ICON_NONE, ICON_SUN, ICON_PARTLY, ICON_CLOUD, ICON_RAIN, ICON_SNOW, ICON_THUNDER, ICON_FOG };
 
 struct WeatherData {
-    bool  valid   = false;
-    float temp    = 0.0f;
+    bool  valid    = false;
+    float temp     = 0.0f;
     int   humidity = 0;
-    float windKmh = 0.0f;
-    int   code    = 0;
+    float windKmh  = 0.0f;
+    int   code     = 0;
 };
 
 static WeatherData gWeather;
@@ -52,6 +51,18 @@ static uint32_t gWeatherTryMs = 0;
 static bool     gNeedWeather = true;
 static double   gLat = WEATHER_LAT;
 static double   gLon = WEATHER_LON;
+
+static IconKind iconFromCode(int code)
+{
+    if (code == 0) return ICON_SUN;
+    if (code == 1 || code == 2) return ICON_PARTLY;
+    if (code == 3) return ICON_CLOUD;
+    if (code == 45 || code == 48) return ICON_FOG;
+    if ((code >= 51 && code <= 57) || (code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return ICON_RAIN;
+    if ((code >= 71 && code <= 77) || code == 85 || code == 86) return ICON_SNOW;
+    if (code >= 95) return ICON_THUNDER;
+    return ICON_CLOUD;
+}
 
 /* Автоопределение города по IP (без ключа). При ошибке остаются координаты из config.h. */
 static void resolveLocation()
@@ -76,18 +87,6 @@ static void resolveLocation()
         Serial.printf("geo HTTP error %d\n", code);
     }
     http.end();
-}
-
-static IconKind iconFromCode(int code)
-{
-    if (code == 0) return ICON_SUN;
-    if (code == 1 || code == 2) return ICON_PARTLY;
-    if (code == 3) return ICON_CLOUD;
-    if (code == 45 || code == 48) return ICON_FOG;
-    if ((code >= 51 && code <= 57) || (code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return ICON_RAIN;
-    if ((code >= 71 && code <= 77) || code == 85 || code == 86) return ICON_SNOW;
-    if (code >= 95) return ICON_THUNDER;
-    return ICON_CLOUD;
 }
 
 static bool fetchWeather()
@@ -132,7 +131,7 @@ static bool fetchWeather()
     return ok;
 }
 
-/* ---------------- Отрисовка ---------------- */
+/* ---------------- Цвета ---------------- */
 static uint16_t COL_WHITE, COL_COLON, COL_TEMP_POS, COL_TEMP_NEG, COL_DATE, COL_HUM, COL_WIND;
 static uint16_t COL_SUN, COL_CLOUD, COL_RAIN, COL_SNOW, COL_BOLT, COL_FOG;
 
@@ -153,50 +152,42 @@ static void initColors()
     COL_FOG      = panel->color565(150, 165, 180);
 }
 
-/* 7-сегментные цифры: коробка 12x22, толщина сегмента 3 px */
+/* ---------------- 7-сегментные цифры 14x28 ---------------- */
+/* биты: a=0x01, b=0x02, c=0x04, d=0x08, e=0x10, f=0x20, g=0x40 */
 static const uint8_t SEG7[10] = {
-    0x3F, /* 0: a b c d e f   */
-    0x06, /* 1: b c           */
-    0x5B, /* 2: a b d e g     */
-    0x4F, /* 3: a b c d g     */
-    0x66, /* 4: b c f g       */
-    0x6D, /* 5: a c d f g     */
-    0x7D, /* 6: a c d e f g   */
-    0x07, /* 7: a b c         */
-    0x7F, /* 8: все           */
-    0x6F  /* 9: a b c d f g   */
+    0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
 };
 
 static void drawDigit7(int x, int y, int digit, uint16_t col)
 {
     if (digit < 0 || digit > 9) return;
     uint8_t s = SEG7[digit];
-    if (s & 0x01) panel->fillRect(x + 2, y + 0,  8, 3, col); /* a */
-    if (s & 0x02) panel->fillRect(x + 9, y + 2,  3, 8, col); /* b */
-    if (s & 0x04) panel->fillRect(x + 9, y + 12, 3, 8, col); /* c */
-    if (s & 0x08) panel->fillRect(x + 2, y + 19, 8, 3, col); /* d */
-    if (s & 0x10) panel->fillRect(x + 0, y + 12, 3, 8, col); /* e */
-    if (s & 0x20) panel->fillRect(x + 0, y + 2,  3, 8, col); /* f */
-    if (s & 0x40) panel->fillRect(x + 2, y + 9,  8, 3, col); /* g */
+    if (s & 0x01) panel->fillRect(x + 3,  y + 0,  8, 4, col); /* a */
+    if (s & 0x02) panel->fillRect(x + 10, y + 3,  4, 9, col); /* b */
+    if (s & 0x04) panel->fillRect(x + 10, y + 15, 4, 10, col);/* c */
+    if (s & 0x08) panel->fillRect(x + 3,  y + 24, 8, 4, col); /* d */
+    if (s & 0x10) panel->fillRect(x + 0,  y + 15, 4, 10, col);/* e */
+    if (s & 0x20) panel->fillRect(x + 0,  y + 3,  4, 9, col); /* f */
+    if (s & 0x40) panel->fillRect(x + 3,  y + 12, 8, 4, col); /* g */
 }
 
 static void drawTime(int hour, int minute)
 {
-    panel->fillRect(0, 0, 80, 24, 0);
-    drawDigit7(10, 1, hour / 10, COL_WHITE);
-    drawDigit7(24, 1, hour % 10, COL_WHITE);
-    drawDigit7(44, 1, minute / 10, COL_WHITE);
-    drawDigit7(58, 1, minute % 10, COL_WHITE);
+    panel->fillRect(0, 0, 104, 30, 0);
+    drawDigit7(16, 1, hour / 10, COL_WHITE);
+    drawDigit7(32, 1, hour % 10, COL_WHITE);
+    drawDigit7(58, 1, minute / 10, COL_WHITE);
+    drawDigit7(74, 1, minute % 10, COL_WHITE);
 }
 
 static void drawColon(bool on)
 {
     uint16_t col = on ? COL_COLON : 0;
-    panel->fillRect(39, 7, 3, 3, col);
-    panel->fillRect(39, 15, 3, 3, col);
+    panel->fillRect(50, 7, 4, 4, col);
+    panel->fillRect(50, 18, 4, 4, col);
 }
 
-/* --- пиктограммы погоды 14x14 --- */
+/* ---------------- Пиктограммы погоды 14x14 ---------------- */
 static void drawCloud(int x0, int yoff, uint16_t col)
 {
     int y = yoff;
@@ -273,13 +264,14 @@ static void drawWeatherIcon(int x0, int y0, IconKind kind)
     }
 }
 
-static int textWidth(const char *s)
+/* ---------------- Текст/шрифты ---------------- */
+static int textWidth1(const char *s)
 {
     int n = (int)strlen(s);
     return n > 0 ? n * 6 - 1 : 0;
 }
 
-static void drawTextLeft(const char *s, int x, int y, uint16_t col)
+static void drawText1(const char *s, int x, int y, uint16_t col)
 {
     panel->setTextSize(1);
     panel->setTextColor(col);
@@ -287,62 +279,129 @@ static void drawTextLeft(const char *s, int x, int y, uint16_t col)
     panel->print(s);
 }
 
-static void drawTextCentered(const char *s, int x0, int x1, int y, uint16_t col)
+static void drawText2(const char *s, int x, int y, uint16_t col)
 {
-    int w = textWidth(s);
-    int x = x0 + ((x1 - x0) - w) / 2;
-    if (x < x0) x = x0;
-    drawTextLeft(s, x, y, col);
+    panel->setTextSize(2);
+    panel->setTextColor(col);
+    panel->setCursor(x, y);
+    panel->print(s);
 }
 
-static void drawBottom(int tile, const struct tm &t)
+/* Кириллические глифы 5x7 для дней недели (П,Н,В,Т,С,Р,Ч,Б) */
+static const uint8_t GLYPH5x7[8][7] = {
+    /* П */ {0x1F,0x11,0x11,0x11,0x11,0x11,0x11},
+    /* Н */ {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},
+    /* В */ {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},
+    /* Т */ {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},
+    /* С */ {0x0F,0x10,0x10,0x10,0x10,0x10,0x0F},
+    /* Р */ {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10},
+    /* Ч */ {0x11,0x11,0x11,0x0F,0x01,0x01,0x01},
+    /* Б */ {0x1F,0x10,0x10,0x1E,0x11,0x11,0x1E}
+};
+
+static int cyrIndex(uint8_t c)
 {
-    panel->fillRect(0, 24, 80, 16, 0);
+    switch (c) {
+        case 0xCF: return 0; /* П */
+        case 0xCD: return 1; /* Н */
+        case 0xC2: return 2; /* В */
+        case 0xD2: return 3; /* Т */
+        case 0xD1: return 4; /* С */
+        case 0xD0: return 5; /* Р */
+        case 0xD7: return 6; /* Ч */
+        case 0xC1: return 7; /* Б */
+        default: return -1;
+    }
+}
 
-    /* Пиктограмма + температура слева */
+static void drawCyrText(const uint8_t *s, int len, int x, int y, uint16_t col)
+{
+    for (int i = 0; i < len; i++) {
+        int gi = cyrIndex(s[i]);
+        if (gi < 0) { x += 6; continue; }
+        for (int row = 0; row < 7; row++) {
+            uint8_t bits = GLYPH5x7[gi][row];
+            for (int c = 0; c < 5; c++) {
+                if (bits & (1 << (4 - c))) panel->fillRect(x + c, y + row, 1, 1, col);
+            }
+        }
+        x += 6;
+    }
+}
+
+/* Дни недели: tm_wday 0=ВС ... 6=СБ */
+static const uint8_t WEEKDAY_RU[7][2] = {
+    {0xC2, 0xD1}, /* ВС */
+    {0xCF, 0xCD}, /* ПН */
+    {0xC2, 0xD2}, /* ВТ */
+    {0xD1, 0xD0}, /* СР */
+    {0xD7, 0xD2}, /* ЧТ */
+    {0xCF, 0xD2}, /* ПТ */
+    {0xD1, 0xC1}  /* СБ */
+};
+
+/* Левая нижняя строка: ПН 30.12 */
+static void drawDateLine(const struct tm &t)
+{
+    panel->fillRect(0, 30, 104, 10, 0);
+    char dbuf[12];
+    snprintf(dbuf, sizeof(dbuf), "%02d.%02d", t.tm_mday, t.tm_mon + 1);
+    int dateW = textWidth1(dbuf);
+    int totalW = 11 + 3 + dateW; /* 2 кириллических символа (5+1+5) + пробел 3 + дата */
+    int x = (104 - totalW) / 2;
+    if (x < 1) x = 1;
+    int wd = t.tm_wday % 7;
+    drawCyrText(WEEKDAY_RU[wd], 2, x, 31, COL_DATE);
+    drawText1(dbuf, x + 14, 31, COL_DATE);
+}
+
+/* Правая часть: иконка + температура (сверху), влажность + ветер (снизу) */
+static void drawWeatherPanel()
+{
+    /* область x=104..159 */
+    panel->fillRect(104, 0, 56, 40, 0);
+
     IconKind icon = gWeather.valid ? iconFromCode(gWeather.code) : ICON_NONE;
-    drawWeatherIcon(2, 25, icon);
+    drawWeatherIcon(125, 1, icon);
 
-    char tbuf[12];
-    uint16_t tcol = COL_TEMP_NEG;
     if (gWeather.valid) {
+        char tbuf[12];
         snprintf(tbuf, sizeof(tbuf), "%+d", (int)lroundf(gWeather.temp));
-        tcol = (gWeather.temp >= 0.0f) ? COL_TEMP_POS : COL_TEMP_NEG;
-    } else {
-        snprintf(tbuf, sizeof(tbuf), "--");
-    }
-    int tx = 18, ty = 28;
-    drawTextLeft(tbuf, tx, ty, tcol);
-    int degX = tx + (int)strlen(tbuf) * 6;
-    panel->drawRect(degX, ty - 1, 3, 3, tcol); /* значок градуса */
-    drawTextLeft("C", degX + 4, ty, tcol);
+        uint16_t tcol = (gWeather.temp >= 0.0f) ? COL_TEMP_POS : COL_TEMP_NEG;
 
-    /* Правая плитка: дата / влажность / ветер */
-    char buf[16];
-    uint16_t col = COL_DATE;
-    switch (tile % 3) {
-        case 0:
-            snprintf(buf, sizeof(buf), "%02d.%02d", t.tm_mday, t.tm_mon + 1);
-            col = COL_DATE;
-            break;
-        case 1:
-            if (gWeather.valid) snprintf(buf, sizeof(buf), "%d%%", gWeather.humidity);
-            else               snprintf(buf, sizeof(buf), "--");
-            col = COL_HUM;
-            break;
-        default:
-            if (gWeather.valid) snprintf(buf, sizeof(buf), "%dM/S", (int)lroundf(gWeather.windKmh / 3.6f));
-            else               snprintf(buf, sizeof(buf), "--");
-            col = COL_WIND;
-            break;
+        int tw = (int)strlen(tbuf) * 12 - 2; /* размер 2: ширина символа 12 */
+        int total = tw + 3 + 4 + 1 + 10;      /* текст + зазор + градус + зазор + C */
+        int x = 104 + (56 - total) / 2;
+        if (x < 104) x = 104;
+        drawText2(tbuf, x, 16, tcol);
+        int degX = x + tw + 3;
+        panel->drawRect(degX, 16, 4, 4, tcol); /* градус */
+        drawText2("C", degX + 5, 16, tcol);
+    } else {
+        drawText2("--", 130, 16, COL_TEMP_NEG);
     }
-    drawTextCentered(buf, 46, 79, 28, col);
+
+    char hbuf[8], wbuf[8];
+    if (gWeather.valid) {
+        snprintf(hbuf, sizeof(hbuf), "%d%%", gWeather.humidity);
+        snprintf(wbuf, sizeof(wbuf), "%dM/S", (int)lroundf(gWeather.windKmh / 3.6f));
+    } else {
+        snprintf(hbuf, sizeof(hbuf), "--");
+        snprintf(wbuf, sizeof(wbuf), "--");
+    }
+    int hw = textWidth1(hbuf), ww = textWidth1(wbuf);
+    int total = hw + 3 + ww;
+    int x = 104 + (56 - total) / 2;
+    if (x < 104) x = 104;
+    drawText1(hbuf, x, 32, COL_HUM);
+    drawText1(wbuf, x + hw + 3, 32, COL_WIND);
 }
 
 static void drawStatus(const char *msg)
 {
     panel->fillScreen(0);
-    drawTextCentered(msg, 0, 80, 16, COL_WHITE);
+    int w = textWidth1(msg);
+    drawText1(msg, (W - w) / 2, 16, COL_WHITE);
 }
 
 /* ---------------- Сеть и время ---------------- */
@@ -373,10 +432,10 @@ void setup()
     Serial.begin(115200);
     delay(200);
     Serial.println();
-    Serial.println(F("=== Q4-ECO 80x40 Clock + Weather ==="));
+    Serial.println(F("=== Q4-ECO 2x(80x40)=160x40 Clock + Weather ==="));
 
     HUB75_I2S_CFG::i2s_pins _pins = {25, 26, 27, 14, 12, 13, 23, 19, 5, 17, 32, 4, 15, 16};
-    auto mxconfig = VirtualDisplay::makeDMAConfig(PANEL_RES_X, PANEL_RES_Y, 1, 1, _pins);
+    auto mxconfig = VirtualDisplay::makeDMAConfig(PANEL_RES_X, PANEL_RES_Y, 1, CHAIN_COLS, _pins);
     mxconfig.clkphase = false;
 
     dma_display = new MatrixPanel_I2S_DMA(mxconfig);
@@ -423,10 +482,11 @@ void loop()
     /* --- Время --- */
     static int lastMinute = -1;
     static int lastHour = -1;
+    static int lastDay = -1;
     static int lastColon = -1;
-    static int lastTile = -1;
     static bool lastWeatherValid = false;
     static int lastWeatherCode = -999;
+    static int lastWeatherStamp = -1;
 
     if (!gTimeSynced) {
         if (timeReady()) {
@@ -453,10 +513,11 @@ void loop()
         (!gWeather.valid && (nowMs - gWeatherTryMs > 60UL * 1000UL))) {
         gWeatherTryMs = nowMs;
         gNeedWeather = false;
-        if (fetchWeather()) {
-            lastWeatherValid = true;
-        }
-        lastTile = -1; /* перерисовать нижнюю часть с новыми данными */
+        fetchWeather();
+        drawWeatherPanel();
+        lastWeatherValid = gWeather.valid;
+        lastWeatherCode = gWeather.code;
+        lastWeatherStamp = (int)(nowMs / 1000UL);
     }
 
     /* --- Отрисовка --- */
@@ -464,6 +525,8 @@ void loop()
         lastHour = now.tm_hour;
         lastMinute = now.tm_min;
         drawTime(now.tm_hour, now.tm_min);
+        drawDateLine(now);
+        lastDay = now.tm_mday;
         lastColon = -1;
     }
 
@@ -473,12 +536,10 @@ void loop()
         drawColon(colon);
     }
 
-    int tile = (int)((millis() / 5000UL) % 3UL);
-    if (tile != lastTile || lastWeatherValid != gWeather.valid || lastWeatherCode != gWeather.code) {
-        lastTile = tile;
-        lastWeatherValid = gWeather.valid;
-        lastWeatherCode = gWeather.code;
-        drawBottom(tile, now);
+    /* если дата перескочила без смены минуты (полночь) */
+    if (now.tm_mday != lastDay) {
+        lastDay = now.tm_mday;
+        drawDateLine(now);
     }
 
     delay(20);
