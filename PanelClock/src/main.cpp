@@ -50,6 +50,33 @@ struct WeatherData {
 static WeatherData gWeather;
 static uint32_t gWeatherTryMs = 0;
 static bool     gNeedWeather = true;
+static double   gLat = WEATHER_LAT;
+static double   gLon = WEATHER_LON;
+
+/* Автоопределение города по IP (без ключа). При ошибке остаются координаты из config.h. */
+static void resolveLocation()
+{
+    if (WiFi.status() != WL_CONNECTED) return;
+    WiFiClient client;
+    HTTPClient http;
+    http.setTimeout(4000);
+    if (!http.begin(client, "http://ip-api.com/json/?fields=lat,lon,city")) return;
+    int code = http.GET();
+    if (code == HTTP_CODE_OK) {
+        JsonDocument doc;
+        if (!deserializeJson(doc, http.getString())) {
+            double la = doc["lat"] | 0.0;
+            double lo = doc["lon"] | 0.0;
+            if (fabs(la) > 0.01 && fabs(lo) > 0.01) {
+                gLat = la; gLon = lo;
+                Serial.printf("geo: %s, lat=%.4f lon=%.4f\n", (const char*)(doc["city"] | "?"), la, lo);
+            }
+        }
+    } else {
+        Serial.printf("geo HTTP error %d\n", code);
+    }
+    http.end();
+}
 
 static IconKind iconFromCode(int code)
 {
@@ -71,7 +98,7 @@ static bool fetchWeather()
     snprintf(url, sizeof(url),
              "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
              "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m",
-             (double)WEATHER_LAT, (double)WEATHER_LON);
+             gLat, gLon);
 
     WiFiClientSecure client;
     client.setInsecure();
@@ -377,6 +404,7 @@ void loop()
         drawStatus("SYNC...");
         configTime((long)TIMEZONE_OFFSET_HOURS * 3600L, 0, "pool.ntp.org", "time.google.com");
         gTimeSynced = false;
+        resolveLocation();
         gNeedWeather = true;
         gWeatherTryMs = 0;
     } else if (!wifiOk && gWifiWasConnected) {
