@@ -680,8 +680,7 @@ static void redrawAll(bool full)
             drawDesignCyber(d);
             drawSecondsBar(d.t.tm_sec);
         }
-        bool colonOn = ((millis() % 1000UL) < 500UL);
-        drawColonBig(colonOn);
+        drawColonBig(true); /* двоеточие горит постоянно, без мигания */
     }
 }
 
@@ -1103,8 +1102,8 @@ void loop()
             drawWeatherTop(d);
         } else {
             drawTimeBig(now.tm_hour, now.tm_min, gCfg.design == 3 ? COL_CYAN : COL_WHITE);
+            drawColonBig(true);
             if (dayChanged) redrawBottomOnly(d);
-            lastColon = -1;
         }
         prevInfo = d; havePrev = true;
     } else if (dataChanged) {
@@ -1119,10 +1118,7 @@ void loop()
     }
 
     if (gCfg.design == 0 || gCfg.design == 1 || gCfg.design == 3) {
-        /* мигание двоеточия (только 2 маленькие точки) */
-        int colon = ((millis() % 1000UL) < 500UL) ? 1 : 0;
-        if (colon != lastColon) { lastColon = colon; drawColonBig(colon); }
-        /* плитка Classic раз в 5 с — перерисовываем только правую часть */
+        /* двоеточие не мигает; плитка Classic раз в 5 с — только правая часть */
         if (gCfg.design == 0) {
             int tile = (int)((millis() / 5000UL) % 4UL);
             if (tile != lastTile) {
