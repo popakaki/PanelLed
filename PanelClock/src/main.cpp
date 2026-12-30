@@ -398,7 +398,9 @@ static void drawDigit7(int x, int y, int digit, uint16_t col)
 
 static void drawTimeBig(int hour, int minute, uint16_t digitCol)
 {
-    panel->fillRect(0, 0, 80, 24, 0);
+    /* очищаем только области четырёх цифр (двоеточие не трогаем) */
+    static const int xs[4] = {10, 24, 44, 58};
+    for (int i = 0; i < 4; i++) panel->fillRect(xs[i], 1, 12, 22, 0);
     drawDigit7(10, 1, hour / 10, digitCol);
     drawDigit7(24, 1, hour % 10, digitCol);
     drawDigit7(44, 1, minute / 10, digitCol);
@@ -563,13 +565,9 @@ static void drawTempAt(const DisplayInfo &d, int x, int y, bool size2)
 }
 
 /* --- Дизайны --- */
-/* 0 Classic: big time + icon/temp + rotating tile (date/hum/wind/batt) */
-static void drawDesignClassic(const DisplayInfo &d, int tile)
+static void drawClassicTile(const DisplayInfo &d, int tile)
 {
-    panel->fillRect(0, 24, 80, 16, 0);
-    drawWeatherIcon(2, 25, d.icon);
-    drawTempAt(d, 18, 28, false);
-
+    panel->fillRect(46, 24, 34, 16, 0);
     char buf[16];
     uint16_t col = COL_DATE;
     switch (tile % 4) {
@@ -579,6 +577,15 @@ static void drawDesignClassic(const DisplayInfo &d, int tile)
         default: snprintf(buf, sizeof(buf), "%d%%", gBattPct); col = COL_BATT; break;
     }
     drawTextCentered(buf, 46, 79, 28, col);
+}
+
+/* 0 Classic: big time + icon/temp + rotating tile (date/hum/wind/batt) */
+static void drawDesignClassic(const DisplayInfo &d, int tile)
+{
+    panel->fillRect(0, 24, 80, 16, 0);
+    drawWeatherIcon(2, 25, d.icon);
+    drawTempAt(d, 18, 28, false);
+    drawClassicTile(d, tile);
 }
 
 /* 1 Minimal: big time + one bottom line: icon + temp + date */
@@ -594,20 +601,25 @@ static void drawDesignMinimal(const DisplayInfo &d)
 }
 
 /* 2 Weather focus: small time+date top, big icon+temp center, hum+wind bottom */
-static void drawDesignWeather(const DisplayInfo &d)
+static void drawWeatherTop(const DisplayInfo &d)
 {
-    panel->fillScreen(0);
+    panel->fillRect(0, 0, 80, 9, 0);
     char tbuf[8], dbuf[8];
     snprintf(tbuf, sizeof(tbuf), "%02d:%02d", d.t.tm_hour, d.t.tm_min);
     snprintf(dbuf, sizeof(dbuf), "%02d.%02d", d.t.tm_mday, d.t.tm_mon + 1);
     drawText1(tbuf, 2, 1, COL_WHITE);
-    drawText2("", 0, 0, COL_WHITE);
     int dw = textWidth1(dbuf);
     drawText1(dbuf, 79 - dw, 1, COL_DATE);
-
+}
+static void drawWeatherCenter(const DisplayInfo &d)
+{
+    panel->fillRect(0, 9, 80, 21, 0);
     drawWeatherIcon(4, 11, d.icon);
     drawTempAt(d, 24, 12, true);
-
+}
+static void drawWeatherBottom(const DisplayInfo &d)
+{
+    panel->fillRect(0, 30, 80, 10, 0);
     char hbuf[8], wbuf[8];
     if (d.hasHum) snprintf(hbuf, sizeof(hbuf), "%d%%", d.hum); else snprintf(hbuf, sizeof(hbuf), "--");
     if (d.hasWind) snprintf(wbuf, sizeof(wbuf), "%dM/S", (int)lroundf(d.windMs)); else snprintf(wbuf, sizeof(wbuf), "--");
@@ -617,11 +629,18 @@ static void drawDesignWeather(const DisplayInfo &d)
     drawText1(hbuf, x, 32, COL_HUM);
     drawText1(wbuf, x + hw + 3, 32, COL_WIND);
 }
+static void drawDesignWeather(const DisplayInfo &d)
+{
+    drawWeatherTop(d);
+    drawWeatherCenter(d);
+    drawWeatherBottom(d);
+}
 
 /* 3 Cyber: cyan big time + bottom icon/temp/date + seconds progress bar */
 static void drawDesignCyber(const DisplayInfo &d)
 {
     panel->fillRect(0, 24, 80, 16, 0);
+    panel->fillRect(0, 39, 80, 1, 0);
     drawWeatherIcon(1, 25, d.icon);
     drawTempAt(d, 17, 28, false);
     char dbuf[12];
@@ -642,33 +661,54 @@ static void drawStatus(const char *msg)
     drawTextCentered(msg, 0, 80, 16, COL_WHITE);
 }
 
-/* Полная перерисовка экрана */
+/* Перерисовка всего экрана (только при смене дизайна/настроек/старте) */
 static void redrawAll(bool full)
 {
     DisplayInfo d = collectInfo();
     if (!d.timeValid) return;
-    if (full || gCfg.design == 2) {
-        panel->fillScreen(0);
-        if (gCfg.design == 0 || gCfg.design == 1 || gCfg.design == 3) {
-            drawTimeBig(d.t.tm_hour, d.t.tm_min, gCfg.design == 3 ? COL_CYAN : COL_WHITE);
-        }
-    } else if (gCfg.design == 0 || gCfg.design == 1 || gCfg.design == 3) {
+    if (full) panel->fillScreen(0);
+    if (gCfg.design == 2) {
+        drawDesignWeather(d);
+    } else {
         drawTimeBig(d.t.tm_hour, d.t.tm_min, gCfg.design == 3 ? COL_CYAN : COL_WHITE);
-    }
-
-    switch (gCfg.design) {
-        case 0: {
+        if (gCfg.design == 0) {
             int tile = (int)((millis() / 5000UL) % 4UL);
             drawDesignClassic(d, tile);
-            break;
+        } else if (gCfg.design == 1) {
+            drawDesignMinimal(d);
+        } else {
+            drawDesignCyber(d);
+            drawSecondsBar(d.t.tm_sec);
         }
-        case 1: drawDesignMinimal(d); break;
-        case 2: drawDesignWeather(d); break;
-        default: drawDesignCyber(d); drawSecondsBar(d.t.tm_sec); break;
-    }
-    if (gCfg.design == 0 || gCfg.design == 1 || gCfg.design == 3) {
         bool colonOn = ((millis() % 1000UL) < 500UL);
         drawColonBig(colonOn);
+    }
+}
+
+static bool sameValues(const DisplayInfo &a, const DisplayInfo &b)
+{
+    if (a.hasTemp != b.hasTemp || a.hasHum != b.hasHum || a.hasWind != b.hasWind) return false;
+    if (a.hasTemp && lroundf(a.temp * 10) != lroundf(b.temp * 10)) return false;
+    if (a.hasHum && a.hum != b.hum) return false;
+    if (a.hasWind && lroundf(a.windMs * 10) != lroundf(b.windMs * 10)) return false;
+    if (a.icon != b.icon) return false;
+    if (a.t.tm_mday != b.t.tm_mday || a.t.tm_mon != b.t.tm_mon) return false;
+    return true;
+}
+
+static void redrawBottomOnly(const DisplayInfo &d)
+{
+    if (gCfg.design == 2) {
+        drawWeatherCenter(d);
+        drawWeatherBottom(d);
+    } else if (gCfg.design == 0) {
+        int tile = (int)((millis() / 5000UL) % 4UL);
+        drawDesignClassic(d, tile);
+    } else if (gCfg.design == 1) {
+        drawDesignMinimal(d);
+    } else {
+        drawDesignCyber(d);
+        drawSecondsBar(d.t.tm_sec);
     }
 }
 
@@ -991,11 +1031,10 @@ void loop()
         startSta();
     }
 
-    /* BLE-скан раз в 8 с */
+    /* BLE-скан раз в 8 с (экран не трогаем, пока данные не изменились) */
     if (millis() - gLastBleScanMs > 8000UL) {
         gLastBleScanMs = millis();
         scanBle();
-        gNeedFullRedraw = true; /* могли обновиться данные датчика */
     }
 
     /* Погода */
@@ -1006,7 +1045,6 @@ void loop()
         gWeatherTryMs = nowMs;
         gNeedWeather = false;
         fetchWeather();
-        gNeedFullRedraw = true;
     }
 
     /* Батарея раз в 5 с */
@@ -1014,7 +1052,6 @@ void loop()
     if (nowMs - lastBattMs > 5000UL) {
         lastBattMs = nowMs;
         readBattery();
-        if (gCfg.design == 0) gNeedFullRedraw = true;
     }
 
     /* Время */
@@ -1039,27 +1076,58 @@ void loop()
         return;
     }
 
-    /* Отрисовка: при смене минуты, дизайна, данных, тика секунд/плитки/двоеточия */
+    /* Отрисовка: только изменившиеся области, без полного fillScreen */
     static int lastHour = -1, lastMin = -1, lastSec = -1, lastDesign = -1;
-    static int lastColon = -1;
+    static int lastColon = -1, lastTile = -1, lastDay = -1, lastBattShown = -1;
+    static DisplayInfo prevInfo;
+    static bool havePrev = false;
+
+    DisplayInfo d = collectInfo();
     bool minuteChanged = (now.tm_hour != lastHour || now.tm_min != lastMin);
-    if (minuteChanged || gNeedFullRedraw || lastDesign != gCfg.design) {
-        lastHour = now.tm_hour; lastMin = now.tm_min; lastDesign = gCfg.design;
+    bool dayChanged = (d.t.tm_mday != lastDay);
+    bool designChanged = (gCfg.design != lastDesign);
+    bool dataChanged = !havePrev || !sameValues(prevInfo, d) || (gBattPct != lastBattShown);
+
+    if (gNeedFullRedraw || designChanged) {
+        /* полная перерисовка только при смене дизайна/настроек/после SYNC */
         gNeedFullRedraw = false;
+        lastDesign = gCfg.design;
+        lastHour = now.tm_hour; lastMin = now.tm_min; lastDay = d.t.tm_mday;
         redrawAll(true);
-        lastColon = -1;
-    } else if (gCfg.design == 0 || gCfg.design == 1 || gCfg.design == 3) {
-        /* мигание двоеточия */
+        prevInfo = d; havePrev = true; lastBattShown = gBattPct;
+        lastColon = -1; lastTile = -1;
+        if (gCfg.design == 3 && d.timeValid) { lastSec = now.tm_sec; drawSecondsBar(now.tm_sec); }
+    } else if (minuteChanged || dayChanged) {
+        lastHour = now.tm_hour; lastMin = now.tm_min; lastDay = d.t.tm_mday;
+        if (gCfg.design == 2) {
+            drawWeatherTop(d);
+        } else {
+            drawTimeBig(now.tm_hour, now.tm_min, gCfg.design == 3 ? COL_CYAN : COL_WHITE);
+            if (dayChanged) redrawBottomOnly(d);
+            lastColon = -1;
+        }
+        prevInfo = d; havePrev = true;
+    } else if (dataChanged) {
+        /* изменились погода/датчик/батарея — перерисовать только данные */
+        if (gCfg.design == 2) {
+            drawWeatherCenter(d);
+            drawWeatherBottom(d);
+        } else {
+            redrawBottomOnly(d);
+        }
+        prevInfo = d; havePrev = true; lastBattShown = gBattPct;
+    }
+
+    if (gCfg.design == 0 || gCfg.design == 1 || gCfg.design == 3) {
+        /* мигание двоеточия (только 2 маленькие точки) */
         int colon = ((millis() % 1000UL) < 500UL) ? 1 : 0;
         if (colon != lastColon) { lastColon = colon; drawColonBig(colon); }
-        /* плитка Classic раз в 5 с */
+        /* плитка Classic раз в 5 с — перерисовываем только правую часть */
         if (gCfg.design == 0) {
-            static int lastTile = -1;
             int tile = (int)((millis() / 5000UL) % 4UL);
             if (tile != lastTile) {
                 lastTile = tile;
-                DisplayInfo d = collectInfo();
-                if (d.timeValid) drawDesignClassic(d, tile);
+                if (d.timeValid) drawClassicTile(d, tile);
             }
         }
         if (gCfg.design == 3 && now.tm_sec != lastSec) {
