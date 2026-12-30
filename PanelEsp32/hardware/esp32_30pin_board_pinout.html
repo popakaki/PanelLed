@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 DevKit V1 30 pin — пины для панели</title>
+<style>
+  body { margin: 0; font-family: var(--font-sans, system-ui, Arial, sans-serif); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 10px; }
+  svg { width: 100%; height: auto; display: block; }
+  .t { font: 13px var(--font-sans, system-ui, Arial, sans-serif); fill: var(--color-text-primary, #222); }
+  .ts { font: 12px var(--font-sans, system-ui, Arial, sans-serif); fill: var(--color-text-secondary, #666); }
+  .th { font: 600 16px var(--font-sans, system-ui, Arial, sans-serif); fill: var(--color-text-primary, #222); }
+  .lbl { font: 600 12px var(--font-mono, Consolas, monospace); fill: var(--color-text-primary, #222); }
+  .lbloff { font: 11.5px var(--font-mono, Consolas, monospace); fill: var(--color-text-tertiary, #888); }
+  .sig { font: 600 11.5px var(--font-mono, Consolas, monospace); fill: var(--color-text-primary, #222); }
+  .board { fill: var(--color-background-secondary, #f2f2f2); stroke: var(--color-border-secondary, #999); stroke-width: 1.5; }
+  .mod { fill: var(--color-background-tertiary, #e3e3e3); stroke: var(--color-border-secondary, #999); stroke-width: 1; }
+  .pin { fill: var(--color-background-primary, #fff); stroke: var(--color-border-primary, #777); stroke-width: 1.5; }
+  .pinon { fill: var(--color-text-success, #2f9e5b); stroke: var(--color-text-success, #2f9e5b); stroke-width: 1.5; }
+  .badge { fill: var(--color-background-secondary, #fff); stroke: var(--color-border-secondary, #aaa); stroke-width: 1; }
+  .usb { fill: var(--color-background-tertiary, #ddd); stroke: var(--color-border-secondary, #999); stroke-width: 1; }
+  .r { stroke: var(--color-text-danger, #d9534f); }
+  .g { stroke: var(--color-text-success, #3aa567); }
+  .b { stroke: var(--color-text-info, #3d7fd9); }
+  .a { stroke: var(--color-text-warning, #c9932a); }
+  .s { stroke: var(--color-series-5, #8b5cf6); }
+  .gd { stroke: var(--color-text-tertiary, #888); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<svg id="svg" viewBox="0 0 1120 560" role="img" aria-label="Схема платы ESP32 DevKit V1 30 pin с используемыми пинами"></svg>
+</div>
+<script>
+(function () {
+  const top = [
+    ["VIN", null], ["GND", "GND"], ["D13", null], ["D12", "G2"], ["D14", "R2"],
+    ["D27", "B1"], ["D26", "G1"], ["D25", "R1"], ["D33", null], ["D32", "E"],
+    ["D35", null], ["D34", null], ["VN", null], ["VP", null], ["EN", null]
+  ];
+  const bottom = [
+    ["3V3", null], ["GND", "GND"], ["D15", "OE"], ["D2", null], ["D4", "LAT"],
+    ["D16", "CLK"], ["D17", "D"], ["D5", "C"], ["D18", null], ["D19", "B"],
+    ["D21", null], ["RX0", null], ["TX0", null], ["D22", null], ["D23", "A"]
+  ];
+  function cls(sig) {
+    if (!sig) return "";
+    if (sig === "GND") return "gd";
+    if (sig[0] === "R") return "r";
+    if (sig[0] === "G") return "g";
+    if (sig[0] === "B") return "b";
+    if (sig === "CLK" || sig === "LAT" || sig === "OE") return "s";
+    return "a";
+  }
+  const X0 = 140, DX = 60, YTOP = 215, YBOT = 345;
+  let s = "";
+  s += '<text x="20" y="30" class="th">ESP32 DevKit V1 (30 pin, DOIT) — вид сверху, USB слева, антенна справа</text>';
+  s += '<text x="20" y="52" class="ts">Зелёные пины заняты панелью Q4-ECO (HUB75E). Подпись над/под пином — сигнал панели.</text>';
+  s += '<rect x="55" y="170" width="1010" height="220" rx="16" class="board"/>';
+  s += '<rect x="5" y="240" width="55" height="80" rx="4" class="usb"/>';
+  s += '<text x="18" y="286" class="ts" style="font-size:10px">USB</text>';
+  s += '<rect x="905" y="185" width="145" height="190" rx="6" class="mod"/>';
+  s += '<rect x="930" y="200" width="95" height="55" class="usb"/>';
+  s += '<text x="978" y="232" class="ts" style="font-size:10px" text-anchor="middle">антенна</text>';
+  s += '<text x="978" y="285" class="ts" style="font-size:11px" text-anchor="middle">ESP-32D</text>';
+  s += '<text x="978" y="303" class="ts" style="font-size:11px" text-anchor="middle">ESP-WROOM-32</text>';
+  s += '<text x="120" y="395" class="ts" style="font-size:15px;font-weight:600">← USB / питание</text>';
+
+  top.forEach(([name, sig], i) => {
+    const x = X0 + i * DX;
+    s += `<circle cx="${x}" cy="${YTOP}" r="7" class="${sig ? "pinon" : "pin"}"/>`;
+    s += `<text x="${x}" y="${YTOP - 18}" text-anchor="middle" class="${sig ? "lbl" : "lbloff"}">${name}</text>`;
+    if (sig) {
+      s += `<rect x="${x - 21}" y="${YTOP - 60}" width="42" height="22" rx="6" class="badge"/>`;
+      s += `<text x="${x}" y="${YTOP - 45}" text-anchor="middle" class="sig">${sig}</text>`;
+      s += `<line x1="${x}" y1="${YTOP - 38}" x2="${x}" y2="${YTOP - 8}" class="${cls(sig)}" stroke-width="2"/>`;
+    }
+  });
+  bottom.forEach(([name, sig], i) => {
+    const x = X0 + i * DX;
+    s += `<circle cx="${x}" cy="${YBOT}" r="7" class="${sig ? "pinon" : "pin"}"/>`;
+    s += `<text x="${x}" y="${YBOT + 26}" text-anchor="middle" class="${sig ? "lbl" : "lbloff"}">${name}</text>`;
+    if (sig) {
+      s += `<rect x="${x - 21}" y="${YBOT + 40}" width="42" height="22" rx="6" class="badge"/>`;
+      s += `<text x="${x}" y="${YBOT + 55}" text-anchor="middle" class="sig">${sig}</text>`;
+      s += `<line x1="${x}" y1="${YBOT + 8}" x2="${x}" y2="${YBOT + 40}" class="${cls(sig)}" stroke-width="2"/>`;
+    }
+  });
+
+  s += '<text x="20" y="470" class="t">Верхний ряд (слева от USB → вправо): VIN, GND, D13, D12, D14, D27, D26, D25, D33, D32, D35, D34, VN, VP, EN</text>';
+  s += '<text x="20" y="494" class="t">Нижний ряд (слева от USB → вправо): 3V3, GND, D15, D2, D4, D16, D17, D5, D18, D19, D21, RX0, TX0, D22, D23</text>';
+  s += '<text x="20" y="522" class="ts">Сигналы панели: R1=D25, G1=D26, B1=D27, R2=D14, G2=D12, B2=D13, A=D23, B=D19, C=D5, D=D17, E=D32, CLK=D16, LAT=D4, OE=D15, GND=GND.</text>';
+  s += '<text x="20" y="544" class="ts">ESP-32D питается от USB; панель — от отдельного БП +5 В (2–3 А), GND общий. Если плата не стартует — отключи G2 (D12) на время старта.</text>';
+  document.getElementById("svg").innerHTML = s;
+})();
+</script>
+</body>
+</html>

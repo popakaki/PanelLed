@@ -1,0 +1,14 @@
+# PlatformIO caches and build artifacts
+.pio/
+.pio-build/
+.tmp/
+.tools/
+**/.pio/
+**/.pio-build/
+*.pyc
+__pycache__/
+.vscode/
+.idea/
+
+# Diagnostic videos
+*.mp4
